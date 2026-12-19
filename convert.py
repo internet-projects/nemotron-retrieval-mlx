@@ -7,7 +7,8 @@
 language tower with MLX affine quantization, group size 64. The vision encoder and projector are kept in bf16 (--text-only
 leaves them out).
 The rerank score head is kept in float32 in its own file (score.safetensors). The output folder carries the tokenizer, the
-chat template, the OpenMDW-1.1 LICENSE and the NOTICE files.
+chat template, the OpenMDW-1.1 LICENSE and the NOTICE files. Embed builds also carry the sentence-transformers files
+(modules.json, 1_Pooling) and a config.json that oMLX's native Ministral-3 embedder can load (text only).
 """
 import argparse
 import json
@@ -19,6 +20,12 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 COPY = ["tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "processor_config.json", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
+# Embed builds only: on a reranker these would make servers treat it as an embedder
+EMBED_COPY = ["modules.json", "1_Pooling/config.json", "config_sentence_transformers.json", "sentence_bert_config.json"]
+# text_config fields repeated at the top level of config.json, where oMLX's Ministral-3 embedder reads them
+EMBED_TEXT_KEYS = ["vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads", "num_key_value_heads",
+                   "head_dim", "rms_norm_eps", "max_position_embeddings", "rope_parameters", "llama_4_scaling", "layer_types",
+                   "sliding_window", "bos_token_id", "eos_token_id", "pad_token_id"]
 SHARD_BYTES = 5 * 1024 ** 3
 
 
@@ -78,9 +85,19 @@ def main():
                            + (["score head (float32)"] if score is not None else [])}
     if q:
         cfg["quantization"] = q
+    copy = list(COPY)
+    if score is None:
+        copy += EMBED_COPY
+        text = config.get("text_config", {})
+        cfg["architectures"] = ["Ministral3Model"]
+        cfg.update({k: text[k] for k in EMBED_TEXT_KEYS if k in text and k not in cfg})
+        missing = [f for f in EMBED_COPY if not os.path.exists(os.path.join(a.src, f))]
+        if missing:
+            print(f"warning: not in {a.src}, so not in the build: {', '.join(missing)}", file=sys.stderr)
     json.dump(cfg, open(os.path.join(a.out, "config.json"), "w"), indent=1)
-    for f in COPY:
+    for f in copy:
         if os.path.exists(os.path.join(a.src, f)):
+            os.makedirs(os.path.dirname(os.path.join(a.out, f)), exist_ok=True)
             shutil.copy2(os.path.join(a.src, f), os.path.join(a.out, f))
     # the Embed repos ship no LICENSE / NOTICE file: add NVIDIA's OpenMDW-1.1 LICENSE (as shipped with Rerank-8B) and a
     # NOTICE naming the Apache-2.0 Ministral base, as the original cards state (OpenMDW-1.1: keep the agreement and notices)
